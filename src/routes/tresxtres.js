@@ -1547,7 +1547,7 @@ router.get("/traerequipos2/:id_torneo", async (req, res) => {
 
   const equipos = await pool.query(`
     SELECT *
-    FROM equipos
+    FROM equipos where edicion="Segunda"
   `);
 
   const jugadores = await pool.query(`
@@ -1579,7 +1579,275 @@ router.get("/traerequipos2/:id_torneo", async (req, res) => {
 
 
 
+router.post("/generar-fixture", async (req, res) => {
+  const { id_torneo, partidos } = req.body;
 
+  if (
+    !id_torneo ||
+    !Array.isArray(partidos) ||
+    partidos.length === 0
+  ) {
+    return res.status(400).json({
+      error: "Datos del fixture incompletos",
+    });
+  }
+
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    // Verificar que el torneo exista
+    const torneo = await connection.query(
+      `SELECT id FROM torneos WHERE id = ?`,
+      [id_torneo]
+    );
+
+    if (!torneo.length) {
+      throw new Error("El torneo no existe");
+    }
+
+    // Verificar si ya existen partidos
+    const existentes = await connection.query(
+      `
+      SELECT id
+      FROM partidos_3x3
+      WHERE id_torneo = ?
+      LIMIT 1
+      `,
+      [id_torneo]
+    );
+
+    if (existentes.length > 0) {
+      throw new Error(
+        "Este torneo ya tiene partidos generados"
+      );
+    }
+
+    // Validar partidos antes de insertar
+    for (const p of partidos) {
+      if (
+        !p.id_equipo_1 ||
+        !p.id_equipo_2 ||
+        Number(p.id_equipo_1) === Number(p.id_equipo_2)
+      ) {
+        throw new Error("Hay partidos con equipos inválidos");
+      }
+
+      if (!["zona", "interzonal"].includes(
+        p.tipo_partido || "zona"
+      )) {
+        throw new Error("Tipo de partido inválido");
+      }
+    }
+
+    const valores = partidos.map((p, index) => [
+      id_torneo,
+      p.id_zona || null,
+      p.id_equipo_1,
+      p.id_equipo_2,
+      null,
+      null,
+      p.tipo_partido || "zona",
+      "pendiente",
+      p.orden || index + 1,
+    ]);
+
+    await connection.query(
+      `
+      INSERT INTO partidos_3x3
+      (
+        id_torneo,
+        id_zona,
+        id_equipo_1,
+        id_equipo_2,
+        goles_1,
+        goles_2,
+        tipo_partido,
+        estado,
+        orden
+      )
+      VALUES ?
+      `,
+      [valores]
+    );
+
+    await connection.commit();
+
+    return res.json({
+      ok: true,
+      mensaje: "Fixture generado correctamente",
+      cantidad: partidos.length,
+    });
+
+  } catch (error) {
+    await connection.rollback();
+
+    console.error("Error al generar fixture:", error);
+
+    return res.status(400).json({
+      ok: false,
+      error: error.message || "Error al generar el fixture",
+    });
+
+  } finally {
+    connection.release();
+  }
+});
+
+
+
+
+router.post("/partidos-3x3/:id/estado", async (req, res) => {
+  const { id } = req.params;
+  const { estado } = req.body;
+  console.log("LLEGÓ PUT:", req.params.id, req.body);
+  const estadosValidos = [
+    "pendiente",
+    "proximo",
+    "jugando",
+    "finalizado",
+  ];
+
+  if (!estadosValidos.includes(estado)) {
+    return res.status(400).json({
+      error: "Estado inválido",
+    });
+  }
+
+  let connection;
+
+  try {
+    connection = await pool.getConnection();
+
+    await connection.beginTransaction();
+
+    // Buscar y bloquear el partido
+    const [partidos] = await connection.query(
+      `
+      SELECT id, id_torneo, estado
+      FROM partidos_3x3
+      WHERE id = ?
+      FOR UPDATE
+      `,
+      [id]
+    );
+
+    if (!partidos.length) {
+      await connection.rollback();
+
+      return res.status(404).json({
+        error: "Partido no encontrado",
+      });
+    }
+
+    const partido = partidos[0];
+
+    // Bloquear el torneo para evitar actualizaciones simultáneas
+    await connection.query(
+      `
+      SELECT id
+      FROM torneos
+      WHERE id = ?
+      FOR UPDATE
+      `,
+      [partido.id_torneo]
+    );
+
+    // Máximo dos partidos jugando
+    if (estado === "jugando") {
+      const [jugando] = await connection.query(
+        `
+        SELECT id
+        FROM partidos_3x3
+        WHERE id_torneo = ?
+          AND estado = 'jugando'
+          AND id <> ?
+        `,
+        [partido.id_torneo, id]
+      );
+
+      if (jugando.length >= 2) {
+        await connection.rollback();
+
+        return res.status(400).json({
+          error: "Ya hay dos partidos en juego.",
+        });
+      }
+    }
+
+    // Máximo dos partidos próximos
+    if (estado === "proximo") {
+      const [proximos] = await connection.query(
+        `
+        SELECT id
+        FROM partidos_3x3
+        WHERE id_torneo = ?
+          AND estado = 'proximo'
+          AND id <> ?
+        `,
+        [partido.id_torneo, id]
+      );
+
+      if (proximos.length >= 2) {
+        await connection.rollback();
+
+        return res.status(400).json({
+          error: "Ya hay dos partidos próximos seleccionados.",
+        });
+      }
+    }
+
+    // Actualizar estado y fechas
+    await connection.query(
+      `
+      UPDATE partidos_3x3
+      SET
+        estado = ?,
+
+        fecha_inicio = CASE
+          WHEN ? = 'jugando'
+            THEN COALESCE(fecha_inicio, NOW())
+          ELSE fecha_inicio
+        END,
+
+        fecha_fin = CASE
+          WHEN ? = 'finalizado'
+            THEN NOW()
+          ELSE NULL
+        END
+
+      WHERE id = ?
+      `,
+      [estado, estado, estado, id]
+    );
+
+    await connection.commit();
+
+    return res.json({
+      ok: true,
+      mensaje: "Estado actualizado correctamente",
+      id_partido: Number(id),
+      estado,
+    });
+
+  } catch (error) {
+    if (connection) {
+      await connection.rollback();
+    }
+
+    console.error("Error al actualizar estado:", error);
+
+    return res.status(500).json({
+      error: "Error al actualizar el estado",
+    });
+
+  } finally {
+    if (connection) {
+      connection.release();
+    }
+  }
+});
 
 router.post("/confirmarInvitacion", async (req, res) => {
   try {
@@ -1703,5 +1971,127 @@ router.post("/torneos", async (req, res) => {
 });
 
 
+
+router.post("/crear-partido", async (req, res) => {
+  const {
+    id_torneo,
+    id_zona,
+    id_equipo_1,
+    id_equipo_2,
+    tipo_partido = "zona",
+  } = req.body;
+
+  if (
+    !id_torneo ||
+    !id_equipo_1 ||
+    !id_equipo_2 ||
+    Number(id_equipo_1) === Number(id_equipo_2)
+  ) {
+    return res.status(400).json({
+      error: "Datos del partido incompletos o inválidos",
+    });
+  }
+
+  if (!["zona", "interzonal"].includes(tipo_partido)) {
+    return res.status(400).json({
+      error: "Tipo de partido inválido",
+    });
+  }
+
+  try {
+    const participaciones = await pool.query(
+      `
+      SELECT p.id_equipo, p.id_zona
+      FROM participacion_3x3 p
+      INNER JOIN zonas_3x3 z ON z.id = p.id_zona
+      WHERE z.id_torneo = ?
+      AND p.id_equipo IN (?, ?)
+      `,
+      [id_torneo, id_equipo_1, id_equipo_2]
+    );
+
+    if (participaciones.length !== 2) {
+      return res.status(400).json({
+        error: "Uno o ambos equipos no pertenecen al torneo",
+      });
+    }
+
+    const participacion1 = participaciones.find(
+      p => Number(p.id_equipo) === Number(id_equipo_1)
+    );
+
+    const participacion2 = participaciones.find(
+      p => Number(p.id_equipo) === Number(id_equipo_2)
+    );
+
+    if (!participacion1 || !participacion2) {
+      return res.status(400).json({
+        error: "No se encontraron los equipos",
+      });
+    }
+
+    let zona = null;
+
+    if (tipo_partido === "zona") {
+      if (
+        !id_zona ||
+        Number(participacion1.id_zona) !== Number(id_zona) ||
+        Number(participacion2.id_zona) !== Number(id_zona)
+      ) {
+        return res.status(400).json({
+          error: "Los equipos deben pertenecer a la zona indicada",
+        });
+      }
+
+      zona = id_zona;
+    } else {
+      if (
+        Number(participacion1.id_zona) ===
+        Number(participacion2.id_zona)
+      ) {
+        return res.status(400).json({
+          error: "Un interzonal debe enfrentar equipos de distintas zonas",
+        });
+      }
+    }
+
+    const resultado = await pool.query(
+      `
+      INSERT INTO partidos_3x3
+      (
+        id_torneo,
+        id_zona,
+        id_equipo_1,
+        id_equipo_2,
+        goles_1,
+        goles_2,
+        tipo_partido,
+        estado
+      )
+      VALUES (?, ?, ?, ?, NULL, NULL, ?, 'pendiente')
+      `,
+      [
+        id_torneo,
+        zona,
+        id_equipo_1,
+        id_equipo_2,
+        tipo_partido,
+      ]
+    );
+
+    return res.json({
+      ok: true,
+      id_partido: resultado.insertId,
+      mensaje: "Partido creado correctamente",
+    });
+
+  } catch (error) {
+    console.error("Error al crear partido:", error);
+
+    return res.status(500).json({
+      error: "Error al crear el partido",
+    });
+  }
+});
 
 export default router;
