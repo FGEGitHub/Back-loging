@@ -40,7 +40,7 @@ router.post("/equipo", async (req, res) => {
     const equipoResult = await connection.query(
       `INSERT INTO equipos (nombre, edicion)
        VALUES (?, ?)`,
-      [equipo, "Segunda"]
+      [equipo, "Tercera"]
     );
 
     const idEquipo = equipoResult.insertId;
@@ -117,7 +117,7 @@ try {
 ⚽ *NUEVO EQUIPO REGISTRADO*
 
 🏆 Equipo: ${equipo}
-📋 Edición: Segunda
+📋 Edición: Tercera
 👥 Cantidad de jugadores: ${jugadores.length}
 
 📝 *Integrantes:*
@@ -882,7 +882,7 @@ router.post("/verificarjugador", async (req, res) => {
            e.nombre AS equipo
     FROM jugadores j
     INNER JOIN equipos e ON e.id = j.id_equipo
-    WHERE j.dni = ? and e.edicion="Segunda"
+    WHERE j.dni = ? and e.edicion="Tercera"
     LIMIT 1
     `,
     [dni]
@@ -1547,7 +1547,7 @@ router.get("/traerequipos2/:id_torneo", async (req, res) => {
 
   const equipos = await pool.query(`
     SELECT *
-    FROM equipos where edicion="Segunda"
+    FROM equipos where edicion="Tercera"
   `);
 
   const jugadores = await pool.query(`
