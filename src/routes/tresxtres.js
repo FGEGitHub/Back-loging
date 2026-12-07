@@ -909,6 +909,8 @@ router.get("/traerJugadores", async (req, res) => {
       SELECT 
         j.*,
         e.nombre AS equipo,
+           e.edicion,
+          
         CASE
           WHEN j.id = e.id_capitan THEN 1
           ELSE 0
@@ -927,7 +929,48 @@ router.get("/traerJugadores", async (req, res) => {
   }
 });
 
+router.post("/actualizarAgregadoWhatsApp", async (req, res) => {
+  try {
+    const { id, agregado } = req.body;
 
+    if (!id || !["Si", "No"].includes(agregado)) {
+      return res.status(400).json({
+        mensaje: "Datos incorrectos",
+      });
+    }
+
+    if (agregado === "Si") {
+      await pool.query(
+        `UPDATE jugadores
+         SET agregado = ?,
+             fecha_agregado = CONVERT_TZ(NOW(), @@session.time_zone, '-03:00')
+         WHERE id = ?`,
+        ["Si", id]
+      );
+    } else {
+      await pool.query(
+        `UPDATE jugadores
+         SET agregado = ?,
+             fecha_agregado = NULL
+         WHERE id = ?`,
+        ["No", id]
+      );
+    }
+
+    return res.json({
+      mensaje: "Estado actualizado correctamente",
+      id,
+      agregado,
+    });
+
+  } catch (error) {
+    console.error("Error actualizando agregado:", error);
+
+    return res.status(500).json({
+      mensaje: "Error al actualizar el estado",
+    });
+  }
+});
 
 
 router.post("/crearTorneo", async (req, res) => {
